@@ -1,56 +1,32 @@
 /**
- * Parse named imports from a destructured import statement.
- */
-function extractNamedImports(imports: string): string[] {
-    const match = imports.match(/{([^}]+)}/);
-    return (
-        match?.[1]
-            ?.split(",")
-            .map((s: string) => s.trim())
-            .filter(Boolean) ?? []
-    );
-}
-
-/**
- * Transform named imports into global variable assignments.
- */
-function handleNamedReplacement(namedImports: string[], external: string[]): string {
-    const externalPath = external.join(".");
-
-    return namedImports
-        .map((importStr) => {
-            const parts = importStr.split(" as ").map((s) => s.trim());
-            const name = parts[0];
-            const alias = parts[1] ?? name;
-
-            return `const ${alias} = ${externalPath}.${name};`;
-        })
-        .join("\n");
-}
-
-/**
- * Resolve an import statement into its global variable replacement.
+ * Resolve an import clause (e.g. `a, { b as c }`) into global variable assignments.
  */
 export function resolveImport(imports: string | undefined, globalPath: string[]): string | null {
     if (!imports) return null;
 
-    if (imports.includes("{")) {
-        return handleNamedReplacement(extractNamedImports(imports), globalPath);
+    const clause = imports.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "").trim();
+
+    // Type-only imports have no runtime value.
+    if (/^type\s/.test(clause)) return "";
+
+    const path = globalPath.join(".");
+    const statements: string[] = [];
+    const named = clause.match(/{([^}]*)}/)?.[1];
+
+    // Default and namespace imports.
+    for (const part of clause.replace(/{[^}]*}/, "").split(",")) {
+        const binding = part.trim().replace(/^\*\s+as\s+/, "");
+
+        if (binding) statements.push(`const ${binding} = ${path};`);
     }
 
-    if (imports.includes("*")) {
-        const namespaceAlias = imports.match(/\*\s+as\s+(\w+)/)?.[1];
+    for (const specifier of named?.split(",") ?? []) {
+        const [name, alias = name] = specifier.trim().split(/\s+as\s+/);
 
-        if (namespaceAlias) {
-            return `const ${namespaceAlias} = ${globalPath.join(".")};`;
-        }
-    } else {
-        const defaultImport = imports.match(/^(\w+)/)?.[1];
+        if (!name || /^type\s/.test(name)) continue;
 
-        if (defaultImport) {
-            return `const ${defaultImport} = ${globalPath.join(".")};`;
-        }
+        statements.push(`const ${alias} = ${name === "default" ? path : `${path}.${name}`};`);
     }
 
-    return null;
+    return statements.join("\n");
 }
