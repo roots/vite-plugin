@@ -1,21 +1,4 @@
 /**
- * WordPress packages that are bundled and should NOT be externalized.
- *
- * @see https://github.com/WordPress/gutenberg/blob/trunk/packages/dependency-extraction-webpack-plugin/lib/util.js
- */
-export const EXEMPT_PACKAGES = [
-    "@wordpress/admin-ui",
-    "@wordpress/dataviews",
-    "@wordpress/dataviews/wp",
-    "@wordpress/icons",
-    "@wordpress/interface",
-    "@wordpress/undo-manager",
-    "@wordpress/fields",
-    "@wordpress/views",
-    "@wordpress/ui",
-] as const;
-
-/**
  * CSS-wide keywords to exclude from theme values.
  */
 export const CSS_WIDE_KEYWORDS = ["initial", "inherit", "unset", "revert", "revert-layer"] as const;
