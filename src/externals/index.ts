@@ -32,15 +32,19 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
         enforce: "pre",
 
         config() {
-            if (config.jsx === false) return;
             return {
-                oxc: {
-                    jsx: {
-                        runtime: "classic" as const,
-                        pragma: config.jsxFactory ?? "wp.element.createElement",
-                        pragmaFrag: config.jsxFragment ?? "wp.element.Fragment",
+                // Pre-bundling skips this plugin, so serve icons as-is in dev and let
+                // `transform` point their React imports at WordPress's React.
+                optimizeDeps: { exclude: ["@wordpress/icons"] },
+                ...(config.jsx !== false && {
+                    oxc: {
+                        jsx: {
+                            runtime: "classic" as const,
+                            pragma: config.jsxFactory ?? "wp.element.createElement",
+                            pragmaFrag: config.jsxFragment ?? "wp.element.Fragment",
+                        },
                     },
-                },
+                }),
             };
         },
 
@@ -131,6 +135,27 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
                     transformedCode = transformedCode.replace(fullMatch, replacement);
                 } else {
                     transformedCode = transformedCode.replace(fullMatch, "");
+                }
+            }
+
+            // Bundled WordPress packages (e.g. @wordpress/icons) are built for WordPress's
+            // React, so point their React imports at its globals instead of bundling a copy.
+            if (cleanId.includes("/node_modules/@wordpress/")) {
+                const reactImportRegex =
+                    /^[\s\n]*import[\s\n]+(?:([^;'"]+?)[\s\n]+from[\s\n]+)?['"](react|react-dom|react\/jsx-runtime)['"][\s\n]*;?/gm;
+
+                while ((match = reactImportRegex.exec(code)) !== null) {
+                    const [fullMatch, imports, pkg] = match;
+                    const external = defaultRequestToExternal(pkg);
+
+                    if (!external) continue;
+
+                    // The handle matches the package name when the helper returns none (e.g. `react`).
+                    dependencies.add(defaultRequestToHandle(pkg) ?? pkg);
+
+                    const replacement = resolveImport(imports, ["window", ...[external].flat()]);
+
+                    transformedCode = transformedCode.replace(fullMatch, replacement ?? "");
                 }
             }
 

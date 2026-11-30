@@ -13,14 +13,19 @@ vi.mock("@wordpress/dependency-extraction-webpack-plugin/lib/util", () => ({
             ];
         }
 
-        return null;
+        return (
+            { react: "React", "react-dom": "ReactDOM", "react/jsx-runtime": "ReactJSXRuntime" }[
+                request
+            ] ?? null
+        );
     }),
     defaultRequestToHandle: vi.fn((request: string) => {
         if (request.startsWith("@wordpress/")) {
             return "wp-" + request.substring("@wordpress/".length);
         }
 
-        return null;
+        // Like the real helper, `react` and `react-dom` return undefined (use the package name).
+        return request === "react/jsx-runtime" ? "react-jsx-runtime" : undefined;
     }),
 }));
 
@@ -104,6 +109,45 @@ describe("wordpressPlugin", () => {
             expect(result).toBeNull();
         });
 
+        it("should point React imports in bundled WordPress packages at WordPress globals", () => {
+            const code = `
+            import { Path, SVG } from "@wordpress/primitives";
+            import { jsx } from "react/jsx-runtime";
+            import { createElement } from "react";
+          `.trim();
+
+            const result = (plugin.transform as any)?.(
+                code,
+                "/project/node_modules/.pnpm/@wordpress+icons@21.0.0/node_modules/@wordpress/icons/build-module/library/post-list.mjs?v=abc",
+            ) as TransformResult;
+
+            expect(result?.code).toContain("const jsx = window.ReactJSXRuntime.jsx;");
+            expect(result?.code).toContain("const createElement = window.React.createElement;");
+            expect(result?.code).not.toContain('from "react');
+
+            const emitFile = vi.fn();
+            (plugin.generateBundle as any).call({ emitFile }, {}, {}, false);
+
+            expect(JSON.parse(emitFile.mock.calls[0][0].source)).toEqual([
+                "wp-primitives",
+                "react-jsx-runtime",
+                "react",
+            ]);
+        });
+
+        it("should preserve React imports outside bundled WordPress packages", () => {
+            const code = `import { jsx } from "react/jsx-runtime";`;
+
+            for (const id of [
+                "/project/resources/js/app.jsx",
+                "/project/node_modules/some-lib/index.mjs",
+            ]) {
+                const result = (plugin.transform as any)?.(code, id) as TransformResult;
+
+                expect(result?.code).toContain('import { jsx } from "react/jsx-runtime";');
+            }
+        });
+
         it("should preserve non-WordPress imports", () => {
             const code = `
             import { useState } from '@wordpress/element';
@@ -157,6 +201,13 @@ describe("wordpressPlugin", () => {
                     source: JSON.stringify(["wp-element", "wp-api-fetch"], null, 2),
                 }),
             );
+        });
+    });
+
+    describe("config", () => {
+        it("should keep @wordpress/icons out of dev pre-bundling", () => {
+            expect((plugin.config as any)().optimizeDeps.exclude).toContain("@wordpress/icons");
+            expect((wordpressPlugin({ jsx: false }).config as any)().oxc).toBeUndefined();
         });
     });
 
