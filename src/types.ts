@@ -198,7 +198,8 @@ export interface WordPressPluginConfig {
     externalMappings?: Record<string, ExternalMapping>;
 
     /**
-     * Set to `false` to disable automatic JSX configuration.
+     * Set to `false` to disable automatic JSX configuration and bundle your own
+     * React instead of using WordPress's React when it's on the page.
      */
     jsx?: false;
 

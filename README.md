@@ -43,6 +43,8 @@ Once you've added the plugin, WordPress dependencies referenced in your code wil
 
 When WordPress dependencies are transformed, a manifest containing the required dependencies will be generated called `editor.deps.json`.
 
+JSX compiles to `wp.element.createElement`, so components render with WordPress's React. Imports of `react`, `react-dom`, and `react/jsx-runtime`, including those inside packages like `@wordpress/dataviews`, use WordPress's React when its `react`, `react-dom`, and `react-jsx-runtime` scripts are on the page (they're listed in `editor.deps.json`) and fall back to the bundled copy otherwise. To bundle your own React and JSX runtime instead, set `jsx: false`.
+
 ### External Mappings for Third-Party Plugins
 
 The plugin can also handle third-party WordPress plugins that expose global JavaScript APIs, such as Advanced Custom Fields (ACF) or WooCommerce. This allows you to import these dependencies in your code while ensuring they're treated as external dependencies and properly enqueued by WordPress.

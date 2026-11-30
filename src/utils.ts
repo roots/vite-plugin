@@ -20,10 +20,13 @@ export function convertToRem(size: string): number {
 
 /**
  * Determine if a package is exempt from externalization. WordPress bundles
- * these instead of providing them as scripts (e.g. @wordpress/icons).
+ * these instead of providing them as scripts (e.g. @wordpress/icons), so
+ * their subpaths (e.g. @wordpress/dataviews/build-style/style.css) are bundled too.
  */
 export function isExemptPackage(id: string): boolean {
-    return id.startsWith("@wordpress/") && !defaultRequestToExternal(id);
+    const packageName = id.split("/").slice(0, 2).join("/");
+
+    return id.startsWith("@wordpress/") && !defaultRequestToExternal(packageName);
 }
 
 /**
