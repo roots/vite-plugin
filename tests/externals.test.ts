@@ -114,45 +114,6 @@ describe("wordpressPlugin", () => {
             expect(result).toBeNull();
         });
 
-        it("should point React imports in bundled WordPress packages at WordPress globals", () => {
-            const code = `
-            import { Path, SVG } from "@wordpress/primitives";
-            import { jsx } from "react/jsx-runtime";
-            import { createElement } from "react";
-          `.trim();
-
-            const result = (plugin.transform as any)?.(
-                code,
-                "/project/node_modules/.pnpm/@wordpress+icons@21.0.0/node_modules/@wordpress/icons/build-module/library/post-list.mjs?v=abc",
-            ) as TransformResult;
-
-            expect(result?.code).toContain("const jsx = window.ReactJSXRuntime.jsx;");
-            expect(result?.code).toContain("const createElement = window.React.createElement;");
-            expect(result?.code).not.toContain('from "react');
-
-            const emitFile = vi.fn();
-            (plugin.generateBundle as any).call({ emitFile }, {}, {}, false);
-
-            expect(JSON.parse(emitFile.mock.calls[0][0].source)).toEqual([
-                "wp-primitives",
-                "react-jsx-runtime",
-                "react",
-            ]);
-        });
-
-        it("should preserve React imports outside bundled WordPress packages", () => {
-            const code = `import { jsx } from "react/jsx-runtime";`;
-
-            for (const id of [
-                "/project/resources/js/app.jsx",
-                "/project/node_modules/some-lib/index.mjs",
-            ]) {
-                const result = (plugin.transform as any)?.(code, id) as TransformResult;
-
-                expect(result?.code).toContain('import { jsx } from "react/jsx-runtime";');
-            }
-        });
-
         it("should preserve non-WordPress imports", () => {
             const code = `
             import { useState } from '@wordpress/element';
@@ -210,9 +171,38 @@ describe("wordpressPlugin", () => {
     });
 
     describe("config", () => {
-        it("should keep @wordpress/icons out of dev pre-bundling", () => {
-            expect((plugin.config as any)().optimizeDeps.exclude).toContain("@wordpress/icons");
-            expect((wordpressPlugin({ jsx: false }).config as any)().oxc).toBeUndefined();
+        it("should resolve React and rewrite WordPress imports during dev pre-bundling", () => {
+            const [optimizer] = (plugin.config as any)({}, { command: "build" }).optimizeDeps
+                .rolldownOptions.plugins;
+
+            expect(optimizer.resolveId).toBeTypeOf("function");
+            expect(optimizer.load).toBeTypeOf("function");
+            expect(
+                optimizer.transform(
+                    `import { Path } from "@wordpress/primitives";`,
+                    "/project/node_modules/@wordpress/icons/index.mjs",
+                ).code,
+            ).toContain("const Path = wp.primitives.Path;");
+        });
+
+        it("should leave React alone when JSX configuration is disabled", async () => {
+            const plugin = wordpressPlugin({ jsx: false });
+            const config = (plugin.config as any)({}, { command: "build" });
+
+            expect(config.oxc).toBeUndefined();
+            expect(config.optimizeDeps.rolldownOptions.plugins[0].resolveId).toBeUndefined();
+            expect(await (plugin.resolveId as any)("react", "/project/src/app.jsx")).toBeNull();
+        });
+
+        it("should let external mappings take precedence over React", async () => {
+            const plugin = wordpressPlugin({
+                externalMappings: { react: { global: ["React"], handle: "react" } },
+            });
+
+            expect(await (plugin.resolveId as any)("react", "/project/src/app.jsx")).toEqual({
+                id: "react",
+                external: true,
+            });
         });
     });
 
