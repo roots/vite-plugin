@@ -1,4 +1,5 @@
-import { EXEMPT_PACKAGES, CSS_WIDE_KEYWORDS } from "./constants.js";
+import { defaultRequestToExternal } from "@wordpress/dependency-extraction-webpack-plugin/lib/util";
+import { CSS_WIDE_KEYWORDS } from "./constants.js";
 
 /**
  * Convert a CSS size value to rem.
@@ -18,10 +19,11 @@ export function convertToRem(size: string): number {
 }
 
 /**
- * Determine if a package is exempt from externalization.
+ * Determine if a package is exempt from externalization. WordPress bundles
+ * these instead of providing them as scripts (e.g. @wordpress/icons).
  */
 export function isExemptPackage(id: string): boolean {
-    return (EXEMPT_PACKAGES as readonly string[]).includes(id);
+    return id.startsWith("@wordpress/") && !defaultRequestToExternal(id);
 }
 
 /**

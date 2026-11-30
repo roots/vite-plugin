@@ -5,6 +5,11 @@ import type { Plugin, TransformResult, Rolldown } from "vite";
 // Mock WordPress dependency extraction plugin before importing our plugin
 vi.mock("@wordpress/dependency-extraction-webpack-plugin/lib/util", () => ({
     defaultRequestToExternal: vi.fn((request: string) => {
+        // Like the real helper, bundled packages aren't externals.
+        if (["@wordpress/icons", "@wordpress/dataviews"].includes(request)) {
+            return undefined;
+        }
+
         if (request.startsWith("@wordpress/")) {
             const pkg = request.substring("@wordpress/".length);
             return [
