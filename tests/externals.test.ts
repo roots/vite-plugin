@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import type { Plugin, TransformResult, Rolldown } from "vite";
+import type { Plugin, TransformResult } from "vite";
 
 // Mock WordPress dependency extraction plugin before importing our plugin
 vi.mock("@wordpress/dependency-extraction-webpack-plugin/lib/util", () => ({
@@ -114,6 +114,50 @@ describe("wordpressPlugin", () => {
             expect(result).toBeNull();
         });
 
+        it("should transform default imports combined with named imports", () => {
+            const code = `import apiFetch, { addQueryArgs as add } from '@wordpress/api-fetch';`;
+
+            const result = (plugin.transform as any)?.(code, "test.tsx") as TransformResult;
+
+            expect(result?.code).toContain("const apiFetch = wp.apiFetch;");
+            expect(result?.code).toContain("const add = wp.apiFetch.addQueryArgs;");
+
+            const aliased = (plugin.transform as any)?.(
+                `import { default as fetch } from '@wordpress/api-fetch';`,
+                "test.js",
+            ) as TransformResult;
+
+            expect(aliased?.code).toContain("const fetch = wp.apiFetch;");
+        });
+
+        it("should handle comments and special characters in import clauses", () => {
+            const code = `import {
+                createBlock, // creates a block
+                /* a, b */ select as $$,
+            } from '@wordpress/blocks';`;
+
+            const result = (plugin.transform as any)?.(code, "test.js") as TransformResult;
+
+            expect(result?.code).toContain("const createBlock = wp.blocks.createBlock;");
+            expect(result?.code).toContain("const $$ = wp.blocks.select;");
+            expect(result?.code).not.toContain("creates a block");
+        });
+
+        it("should drop type-only imports and specifiers", () => {
+            const code = `
+            import type { BlockConfiguration } from '@wordpress/blocks';
+            import { type BlockEditProps, registerBlockType } from '@wordpress/blocks';
+          `.trim();
+
+            const result = (plugin.transform as any)?.(code, "test.tsx") as TransformResult;
+
+            expect(result?.code).toContain(
+                "const registerBlockType = wp.blocks.registerBlockType;",
+            );
+            expect(result?.code).not.toContain("BlockConfiguration");
+            expect(result?.code).not.toContain("BlockEditProps");
+        });
+
         it("should preserve non-WordPress imports", () => {
             const code = `
             import { useState } from '@wordpress/element';
@@ -164,7 +208,7 @@ describe("wordpressPlugin", () => {
                     name: "editor.deps.json",
                     originalFileName: "editor.deps.json",
                     type: "asset",
-                    source: JSON.stringify(["wp-element", "wp-api-fetch"], null, 2),
+                    source: JSON.stringify(["wp-api-fetch", "wp-element"], null, 2),
                 }),
             );
         });
@@ -190,7 +234,7 @@ describe("wordpressPlugin", () => {
             const config = (plugin.config as any)({}, { command: "build" });
 
             expect(config.oxc).toBeUndefined();
-            expect(config.optimizeDeps.rolldownOptions.plugins[0].resolveId).toBeUndefined();
+            expect(config.optimizeDeps.rolldownOptions.plugins[0].resolveId("react")).toBeNull();
             expect(await (plugin.resolveId as any)("react", "/project/src/app.jsx")).toBeNull();
         });
 
@@ -199,76 +243,60 @@ describe("wordpressPlugin", () => {
                 externalMappings: { react: { global: ["React"], handle: "react" } },
             });
 
-            expect(await (plugin.resolveId as any)("react", "/project/src/app.jsx")).toEqual({
-                id: "react",
-                external: true,
-            });
+            expect(await (plugin.resolveId as any)("react", "/project/src/app.jsx")).toBe(
+                "\0wordpress-global:react",
+            );
+            expect((plugin.load as any)("\0wordpress-global:react")).toBe(
+                "module.exports = window.React;",
+            );
         });
     });
 
-    describe("external handling", () => {
-        it("should mark WordPress packages as external", () => {
-            const result = (plugin.options as any)({
-                input: "src/index.ts",
-            }) as Rolldown.InputOptions;
+    describe("global modules", () => {
+        it("should resolve WordPress packages to modules that export their globals", async () => {
+            expect(await (plugin.resolveId as any)("@wordpress/element")).toBe(
+                "\0wordpress-global:@wordpress/element",
+            );
+            expect((plugin.load as any)("\0wordpress-global:@wordpress/element")).toBe(
+                "module.exports = window.wp.element;",
+            );
 
-            const external = result.external as (id: string) => boolean;
+            (plugin.config as any)({}, { command: "serve" });
 
-            expect(external("@wordpress/element")).toBe(true);
-            expect(external("@wordpress/components")).toBe(true);
-            expect(external("@wordpress/blocks")).toBe(true);
-        });
-
-        it("should not mark non-WordPress packages as external", () => {
-            const result = (plugin.options as any)({
-                input: "src/index.ts",
-            }) as Rolldown.InputOptions;
-
-            const external = result.external as (id: string) => boolean;
-
-            expect(external("react")).toBe(false);
-            expect(external("@emotion/react")).toBe(false);
-            expect(external("./local-file")).toBe(false);
-        });
-
-        it("should handle non-string input IDs in external check", () => {
-            const result = (plugin.options as any)({
-                input: "src/index.ts",
-            }) as Rolldown.InputOptions;
-
-            const external = result.external as (id: unknown) => boolean;
-
-            expect(external(null)).toBe(false);
-            expect(external(undefined)).toBe(false);
-            expect(external(123)).toBe(false);
-        });
-
-        it("should preserve existing options while adding external handling", () => {
-            const result = (plugin.options as any)({
-                input: "src/index.ts",
-                treeshake: true,
-                preserveEntrySignatures: "strict" as const,
-            }) as Rolldown.InputOptions;
-
-            expect(result).toEqual(
-                expect.objectContaining({
-                    input: "src/index.ts",
-                    treeshake: true,
-                    preserveEntrySignatures: "strict",
-                    external: expect.any(Function),
-                }),
+            expect((plugin.load as any)("\0wordpress-global:@wordpress/element")).toBe(
+                "export default window.wp.element;",
             );
         });
 
-        it("should not mark exempted WordPress packages as external", () => {
-            const result = (plugin.options as any)({
-                input: "src/index.ts",
-            }) as Rolldown.InputOptions;
+        it("should track the script handles of resolved packages", async () => {
+            await (plugin.resolveId as any)("@wordpress/blocks");
 
-            const external = result.external as (id: string) => boolean;
+            const emitFile = vi.fn();
+            (plugin.generateBundle as any).call({ emitFile }, {}, {}, false);
 
-            expect(external("@wordpress/icons")).toBe(false);
-            expect(external("@wordpress/dataviews")).toBe(false);
+            expect(JSON.parse(emitFile.mock.calls[0][0].source)).toEqual(["wp-blocks"]);
+        });
+
+        it("should not resolve other or bundled packages", async () => {
+            expect(await (plugin.resolveId as any)("@emotion/react")).toBeNull();
+            expect(await (plugin.resolveId as any)("./local-file")).toBeNull();
+            expect(await (plugin.resolveId as any)("@wordpress/icons")).toBeNull();
+            expect(await (plugin.resolveId as any)("@wordpress/dataviews")).toBeNull();
+            expect(
+                await (plugin.resolveId as any)("@wordpress/components/build-style/style.css"),
+            ).toBeNull();
+        });
+
+        it("should resolve WordPress packages required by dependencies during dev pre-bundling", () => {
+            const [optimizer] = (plugin.config as any)({}, { command: "serve" }).optimizeDeps
+                .rolldownOptions.plugins;
+
+            expect(optimizer.resolveId("@wordpress/components")).toBe(
+                "\0wordpress-global:@wordpress/components",
+            );
+            expect(optimizer.load("\0wordpress-global:@wordpress/components")).toBe(
+                "module.exports = window.wp.components;",
+            );
         });
     });
 
@@ -414,7 +442,7 @@ describe("wordpressPlugin", () => {
             );
         });
 
-        it("should mark custom packages as external", () => {
+        it("should resolve mapped packages to their globals", async () => {
             const plugin = wordpressPlugin({
                 externalMappings: {
                     "acf-input": {
@@ -424,32 +452,13 @@ describe("wordpressPlugin", () => {
                 },
             });
 
-            const result = (plugin.options as any)({
-                input: "src/index.ts",
-            }) as Rolldown.InputOptions;
-
-            const external = result.external as (id: string) => boolean;
-
-            expect(external("acf-input")).toBe(true);
-        });
-
-        it("should not mark non-configured packages as external", () => {
-            const plugin = wordpressPlugin({
-                externalMappings: {
-                    "acf-input": {
-                        global: ["acf", "input"],
-                        handle: "acf-input",
-                    },
-                },
-            });
-
-            const result = (plugin.options as any)({
-                input: "src/index.ts",
-            }) as Rolldown.InputOptions;
-
-            const external = result.external as (id: string) => boolean;
-
-            expect(external("some-other-package")).toBe(false);
+            expect(await (plugin.resolveId as any)("acf-input")).toBe(
+                "\0wordpress-global:acf-input",
+            );
+            expect((plugin.load as any)("\0wordpress-global:acf-input")).toBe(
+                "module.exports = window.acf.input;",
+            );
+            expect(await (plugin.resolveId as any)("some-other-package")).toBeNull();
         });
 
         it("should handle multiple custom packages in same file", () => {

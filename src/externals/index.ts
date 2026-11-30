@@ -2,7 +2,7 @@ import {
     defaultRequestToExternal,
     defaultRequestToHandle,
 } from "@wordpress/dependency-extraction-webpack-plugin/lib/util";
-import type { ConfigEnv, Plugin as VitePlugin, ResolvedConfig, Rolldown, UserConfig } from "vite";
+import type { ConfigEnv, Plugin as VitePlugin, ResolvedConfig, UserConfig } from "vite";
 import type { WordPressPluginConfig } from "../types.js";
 import { SUPPORTED_EXTENSIONS } from "../constants.js";
 import { isExemptPackage } from "../utils.js";
@@ -38,6 +38,46 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
         () => REACT_HANDLES.forEach((h) => dependencies.add(h)),
     );
 
+    const GLOBAL_PREFIX = "\0wordpress-global:";
+
+    /**
+     * The global and script handle for a WordPress or mapped package.
+     */
+    const globalFor = (id: string): { global: string[]; handle: string } | null => {
+        if (id in externalMappings) return externalMappings[id];
+
+        if (!id.startsWith("@wordpress/") || isExemptPackage(id)) return null;
+
+        const [global, handle] = [defaultRequestToExternal(id), defaultRequestToHandle(id)];
+
+        return global && handle ? { global: [global].flat(), handle } : null;
+    };
+
+    /**
+     * Resolve imports the rewrite below doesn't catch (e.g. `require()` in dependencies,
+     * `export … from`, minified code) to a module that exports the global.
+     */
+    const resolveGlobal = (id: string): string | null => {
+        // Subpaths (e.g. @wordpress/components/build-style/style.css) are never scripts.
+        if (id.startsWith("@wordpress/") && id.split("/").length > 2) return null;
+
+        const wordpressGlobal = globalFor(id);
+
+        if (!wordpressGlobal) return null;
+
+        dependencies.add(wordpressGlobal.handle);
+
+        return `${GLOBAL_PREFIX}${id}`;
+    };
+
+    const loadGlobal = (id: string, commonjs: boolean): string | null => {
+        if (!id.startsWith(GLOBAL_PREFIX)) return null;
+
+        const global = `window.${globalFor(id.slice(GLOBAL_PREFIX.length))!.global.join(".")}`;
+
+        return commonjs ? `module.exports = ${global};` : `export default ${global};`;
+    };
+
     /**
      * Rewrite WordPress and mapped imports into global references.
      */
@@ -62,7 +102,7 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
                 const replacement = resolveImport(imports, mapping.global);
 
                 if (replacement) {
-                    transformedCode = transformedCode.replace(fullMatch, replacement);
+                    transformedCode = transformedCode.replace(fullMatch, () => replacement);
                 } else {
                     transformedCode = transformedCode.replace(fullMatch, "");
                 }
@@ -78,21 +118,16 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
         while ((match = importRegex.exec(code)) !== null) {
             const [fullMatch, imports, pkg] = match;
 
-            if (isExemptPackage(`@wordpress/${pkg}`)) {
-                continue;
-            }
+            const wordpressGlobal = globalFor(`@wordpress/${pkg}`);
 
-            const external = defaultRequestToExternal(`@wordpress/${pkg}`);
-            const handle = defaultRequestToHandle(`@wordpress/${pkg}`);
+            if (!wordpressGlobal) continue;
 
-            if (!external || !handle) continue;
+            dependencies.add(wordpressGlobal.handle);
 
-            dependencies.add(handle);
-
-            const replacement = resolveImport(imports, external);
+            const replacement = resolveImport(imports, wordpressGlobal.global);
 
             if (replacement) {
-                transformedCode = transformedCode.replace(fullMatch, replacement);
+                transformedCode = transformedCode.replace(fullMatch, () => replacement);
             } else {
                 transformedCode = transformedCode.replace(fullMatch, "");
             }
@@ -116,10 +151,21 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
                         plugins: [
                             {
                                 name: "wordpress-plugin:optimize-deps",
-                                ...(handleReact && {
-                                    resolveId: react.resolveId,
-                                    load: react.load,
-                                }),
+                                resolveId(
+                                    this: ThisParameterType<typeof react.resolveId>,
+                                    source: string,
+                                    importer?: string,
+                                    options?: { scan?: boolean },
+                                ) {
+                                    return (
+                                        resolveGlobal(source) ??
+                                        (handleReact
+                                            ? react.resolveId.call(this, source, importer, options)
+                                            : null)
+                                    );
+                                },
+                                load: (id: string) =>
+                                    loadGlobal(id, true) ?? (handleReact ? react.load(id) : null),
                                 transform: (code: string, id: string) => {
                                     const result = rewriteImports(code, id);
                                     return result === null ? null : { code: result };
@@ -144,46 +190,21 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
             root = resolvedConfig.root;
         },
 
-        options(opts: Rolldown.InputOptions) {
-            return {
-                ...opts,
-                external: (id: string): boolean => {
-                    if (typeof id !== "string") return false;
-
-                    if (id in externalMappings) {
-                        return true;
-                    }
-
-                    return id.startsWith("@wordpress/") && !isExemptPackage(id);
-                },
-            };
-        },
-
         async resolveId(id: string, importer?: string, options?: object) {
-            if (id in externalMappings) {
-                const mapping = externalMappings[id];
-                dependencies.add(mapping.handle);
-                return { id, external: true };
-            }
+            const globalId = resolveGlobal(id);
 
-            if (handleReact) {
-                const reactId = await react.resolveId.call(this, id, importer, options);
+            if (globalId) return globalId;
 
-                if (reactId) return reactId;
-            }
+            if (!handleReact) return null;
 
-            if (!id?.startsWith("@wordpress/") || isExemptPackage(id)) return null;
-
-            const [external, handle] = [defaultRequestToExternal(id), defaultRequestToHandle(id)];
-
-            if (!external || !handle) return null;
-
-            dependencies.add(handle);
-
-            return { id, external: true };
+            return react.resolveId.call(this, id, importer, options);
         },
 
         load(id: string) {
+            const global = loadGlobal(id, command !== "serve");
+
+            if (global) return global;
+
             if (!handleReact) return null;
 
             return command === "serve" ? react.loadModule(id) : react.load(id);
@@ -210,7 +231,7 @@ export function wordpressPlugin(config: WordPressPluginConfig = {}): VitePlugin 
                 type: "asset",
                 name: "editor.deps.json",
                 originalFileName: "editor.deps.json",
-                source: JSON.stringify([...dependencies], null, 2),
+                source: JSON.stringify([...dependencies].sort(), null, 2),
             });
         },
     };
